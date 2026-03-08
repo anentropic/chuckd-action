@@ -1,0 +1,55 @@
+name: 'chuckd schema compatibility check'
+description: 'Validate schema evolution compatibility using chuckd'
+author: 'anentropic'
+branding:
+  icon: 'check-circle'
+  color: 'green'
+
+inputs:
+  schema-file:
+    description: 'Path to the new schema file'
+    required: true
+  previous-schemas:
+    description: 'Space-separated paths to previous schema versions'
+    required: false
+    default: ''
+  format:
+    description: 'Schema format: JSON_SCHEMA, AVRO, or PROTOBUF'
+    required: false
+    default: 'JSON_SCHEMA'
+  compatibility:
+    description: 'Compatibility mode: BACKWARD, FORWARD, FULL, BACKWARD_TRANSITIVE, FORWARD_TRANSITIVE, FULL_TRANSITIVE'
+    required: false
+    default: 'BACKWARD'
+  log-level:
+    description: 'Log level: DEBUG, INFO, WARN, ERROR'
+    required: false
+    default: 'WARN'
+  version:
+    description: 'chuckd version to download (e.g. 1.0.2). Defaults to latest compatible.'
+    required: false
+    default: ''
+  base-ref:
+    description: 'Base branch/ref for git-compare mode'
+    required: false
+    default: ''
+  github-token:
+    description: 'GitHub token for API requests'
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup chuckd
+      shell: bash
+      env:
+        INPUT_SCHEMA_FILE: ${{ inputs.schema-file }}
+        INPUT_PREVIOUS_SCHEMAS: ${{ inputs.previous-schemas }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_COMPATIBILITY: ${{ inputs.compatibility }}
+        INPUT_LOG_LEVEL: ${{ inputs.log-level }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: node ${{ github.action_path }}/dist/index.js
