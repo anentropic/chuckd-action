@@ -1,6 +1,4 @@
-'use strict';
-
-const https = require('https');
+import https from 'node:https';
 
 /**
  * Validate that a user-specified version is compatible with this action's supported range.
@@ -10,7 +8,7 @@ const https = require('https');
  * @returns {string} The validated version string (for chaining)
  * @throws {Error} If the version is not compatible
  */
-function validateVersion(version, compatRange) {
+export function validateVersion(version, compatRange) {
   if (!version || !version.startsWith(compatRange + '.')) {
     throw new Error(
       `Version "${version}" is not compatible with this action. ` +
@@ -28,7 +26,7 @@ function validateVersion(version, compatRange) {
  * @returns {string} The tag_name of the latest compatible release
  * @throws {Error} If no compatible release is found
  */
-function filterCompatibleRelease(releases, compatRange) {
+export function filterCompatibleRelease(releases, compatRange) {
   const prefix = compatRange + '.';
   const compatible = releases.filter(
     (r) => !r.draft && !r.prerelease && r.tag_name.startsWith(prefix)
@@ -49,7 +47,7 @@ function filterCompatibleRelease(releases, compatRange) {
  * @param {string} token - GitHub token for authenticated requests (higher rate limit)
  * @returns {Promise<Array>} Parsed JSON array of release objects
  */
-function fetchReleases(token) {
+export function fetchReleases(token) {
   return new Promise((resolve, reject) => {
     const options = {
       hostname: 'api.github.com',
@@ -96,9 +94,8 @@ function fetchReleases(token) {
  * @returns {Promise<string>} The resolved version tag (e.g. "1.0.2")
  * @throws {Error} If no compatible release is found
  */
-async function resolveLatestVersion(compatRange, token) {
+export async function resolveLatestVersion(compatRange, token) {
   const releases = await fetchReleases(token);
   return filterCompatibleRelease(releases, compatRange);
 }
 
-module.exports = { validateVersion, filterCompatibleRelease, fetchReleases, resolveLatestVersion };

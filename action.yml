@@ -39,17 +39,5 @@ inputs:
     default: ${{ github.token }}
 
 runs:
-  using: 'composite'
-  steps:
-    - name: Setup chuckd
-      shell: bash
-      env:
-        INPUT_SCHEMA_FILE: ${{ inputs.schema-file }}
-        INPUT_PREVIOUS_SCHEMAS: ${{ inputs.previous-schemas }}
-        INPUT_FORMAT: ${{ inputs.format }}
-        INPUT_COMPATIBILITY: ${{ inputs.compatibility }}
-        INPUT_LOG_LEVEL: ${{ inputs.log-level }}
-        INPUT_VERSION: ${{ inputs.version }}
-        INPUT_BASE_REF: ${{ inputs.base-ref }}
-        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
-      run: node ${{ github.action_path }}/dist/index.js
+  using: node24
+  main: dist/index.js

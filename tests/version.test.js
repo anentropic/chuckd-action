@@ -1,6 +1,4 @@
-'use strict';
-
-const { validateVersion, filterCompatibleRelease } = require('../src/version');
+import { validateVersion, filterCompatibleRelease } from '../src/version.js';
 
 describe('validateVersion', () => {
   test('returns version string when compatible (1.0.x with compat 1.0)', () => {

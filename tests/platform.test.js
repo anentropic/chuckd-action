@@ -1,6 +1,4 @@
-'use strict';
-
-const { detectPlatform, PLATFORM_MAP } = require('../src/platform');
+import { detectPlatform, PLATFORM_MAP } from '../src/platform.js';
 
 describe('detectPlatform', () => {
   test('Linux/X64 maps to Linux-x86_64', () => {

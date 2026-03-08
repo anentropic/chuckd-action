@@ -1,11 +1,9 @@
-'use strict';
-
 /**
  * Map of GitHub Actions runner OS/arch combinations to chuckd artifact platform names.
  * RUNNER_OS values: "Linux" | "Windows" | "macOS"
  * RUNNER_ARCH values: "X86" | "X64" | "ARM" | "ARM64"
  */
-const PLATFORM_MAP = {
+export const PLATFORM_MAP = {
   'Linux/X64':   'Linux-x86_64',
   'Linux/ARM64': 'Linux-aarch64',
 };
@@ -19,7 +17,7 @@ const PLATFORM_MAP = {
  * @returns {string} Platform name used in chuckd artifact filenames (e.g. "Linux-x86_64")
  * @throws {Error} If the platform is not supported
  */
-function detectPlatform(runner) {
+export function detectPlatform(runner) {
   const key = `${runner.os}/${runner.arch}`;
   const platformName = PLATFORM_MAP[key];
   if (!platformName) {
@@ -30,5 +28,3 @@ function detectPlatform(runner) {
   }
   return platformName;
 }
-
-module.exports = { detectPlatform, PLATFORM_MAP };

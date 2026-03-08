@@ -1,13 +1,11 @@
-'use strict';
-
-const tc = require('@actions/tool-cache');
-const core = require('@actions/core');
-const { detectPlatform } = require('./platform');
-const { resolveLatestVersion, validateVersion } = require('./version');
+import * as tc from '@actions/tool-cache';
+import * as core from '@actions/core';
+import { detectPlatform } from './platform.js';
+import { resolveLatestVersion, validateVersion } from './version.js';
 
 const CHUCKD_COMPAT = '1.0';
 
-async function run() {
+export async function run() {
   try {
     // 1. Platform detection
     const platformName = detectPlatform({
@@ -17,9 +15,10 @@ async function run() {
     core.info(`Platform: ${platformName}`);
 
     // 2. Version resolution
-    let version = process.env.INPUT_VERSION;
+    const token = core.getInput('github-token');
+    let version = core.getInput('version');
     if (!version) {
-      version = await resolveLatestVersion(CHUCKD_COMPAT, process.env.INPUT_GITHUB_TOKEN);
+      version = await resolveLatestVersion(CHUCKD_COMPAT, token);
       core.info(`Resolved latest compatible version: ${version}`);
     } else {
       validateVersion(version, CHUCKD_COMPAT);
@@ -39,7 +38,7 @@ async function run() {
       const downloadPath = await tc.downloadTool(
         downloadUrl,
         undefined,
-        `token ${process.env.INPUT_GITHUB_TOKEN}`
+        `token ${token}`
       );
       const extractedPath = await tc.extractTar(downloadPath);
       cachedPath = await tc.cacheDir(extractedPath, toolName, version);
@@ -56,5 +55,4 @@ async function run() {
   }
 }
 
-module.exports = { run };
 run();
