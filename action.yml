@@ -6,17 +6,22 @@ branding:
   color: 'green'
 
 inputs:
+  schema-pattern:
+    description: 'Glob pattern matching schema versions (e.g. "schemas/person.*.json"). Mutually exclusive with schema-file.'
+    required: false
+    default: ''
   schema-file:
-    description: 'Path to the new schema file'
-    required: true
+    description: 'Path to the new schema file (for explicit-path or git-compare mode). Mutually exclusive with schema-pattern.'
+    required: false
+    default: ''
   previous-schemas:
-    description: 'Space-separated paths to previous schema versions'
+    description: 'Space or newline-separated paths to previous schema versions (explicit-path mode)'
     required: false
     default: ''
   format:
-    description: 'Schema format: JSON_SCHEMA, AVRO, or PROTOBUF'
+    description: 'Schema format: JSONSCHEMA, AVRO, or PROTOBUF'
     required: false
-    default: 'JSON_SCHEMA'
+    default: 'JSONSCHEMA'
   compatibility:
     description: 'Compatibility mode: BACKWARD, FORWARD, FULL, BACKWARD_TRANSITIVE, FORWARD_TRANSITIVE, FULL_TRANSITIVE'
     required: false
@@ -25,6 +30,10 @@ inputs:
     description: 'Log level: DEBUG, INFO, WARN, ERROR'
     required: false
     default: 'WARN'
+  output-format:
+    description: 'Output format for chuckd results: TEXT or JSON'
+    required: false
+    default: 'TEXT'
   version:
     description: 'chuckd version to download (e.g. 1.0.2). Defaults to latest compatible.'
     required: false
@@ -37,6 +46,10 @@ inputs:
     description: 'GitHub token for API requests'
     required: false
     default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: 'chuckd exit code: 0=compatible, 1=incompatible, 2=usage error, 3=runtime error'
 
 runs:
   using: node24
