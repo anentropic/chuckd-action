@@ -2,6 +2,7 @@ import * as tc from '@actions/tool-cache';
 import * as core from '@actions/core';
 import { detectPlatform } from './platform.js';
 import { resolveLatestVersion, validateVersion } from './version.js';
+import { runValidation } from './validate.js';
 
 const CHUCKD_COMPAT = '1.0';
 
@@ -49,6 +50,9 @@ export async function run() {
     // 5. Add to PATH
     core.addPath(cachedPath);
     core.info(`chuckd ${version} available on PATH`);
+
+    // 6. Run validation
+    await runValidation();
 
   } catch (error) {
     core.setFailed(error.message);

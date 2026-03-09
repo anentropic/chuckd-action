@@ -21,6 +21,7 @@ import * as child from 'child_process';
 import { setTimeout as setTimeout$1 } from 'timers';
 import * as stream from 'stream';
 import https$1 from 'node:https';
+import { spawn } from 'node:child_process';
 
 // We use any as a valid input type
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -94,6 +95,9 @@ function issueCommand(command, properties, message) {
     const cmd = new Command(command, properties, message);
     process.stdout.write(cmd.toString() + os.EOL);
 }
+function issue(name, message = '') {
+    issueCommand(name, {}, message);
+}
 const CMD_STRING = '::';
 class Command {
     constructor(command, properties, message) {
@@ -157,6 +161,20 @@ function issueFileCommand(command, message) {
     fs.appendFileSync(filePath, `${toCommandValue(message)}${os.EOL}`, {
         encoding: 'utf8'
     });
+}
+function prepareKeyValueMessage(key, value) {
+    const delimiter = `ghadelimiter_${crypto.randomUUID()}`;
+    const convertedValue = toCommandValue(value);
+    // These should realistically never happen, but just in case someone finds a
+    // way to exploit uuid generation let's not allow keys or values that contain
+    // the delimiter.
+    if (key.includes(delimiter)) {
+        throw new Error(`Unexpected input: name should not contain the delimiter "${delimiter}"`);
+    }
+    if (convertedValue.includes(delimiter)) {
+        throw new Error(`Unexpected input: value should not contain the delimiter "${delimiter}"`);
+    }
+    return `${key}<<${delimiter}${os.EOL}${convertedValue}${os.EOL}${delimiter}`;
 }
 
 function getProxyUrl(reqUrl) {
@@ -29684,6 +29702,21 @@ function getInput(name, options) {
     const val = process.env[`INPUT_${name.replace(/ /g, '_').toUpperCase()}`] || '';
     return val.trim();
 }
+/**
+ * Sets the value of an output.
+ *
+ * @param     name     name of the output to set
+ * @param     value    value to store. Non-string values will be converted to a string via JSON.stringify
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function setOutput(name, value) {
+    const filePath = process.env['GITHUB_OUTPUT'] || '';
+    if (filePath) {
+        return issueFileCommand('OUTPUT', prepareKeyValueMessage(name, value));
+    }
+    process.stdout.write(os.EOL);
+    issueCommand('set-output', { name }, toCommandValue(value));
+}
 //-----------------------------------------------------------------------
 // Results
 //-----------------------------------------------------------------------
@@ -29726,6 +29759,22 @@ function error(message, properties = {}) {
  */
 function info(message) {
     process.stdout.write(message + os.EOL);
+}
+/**
+ * Begin an output group.
+ *
+ * Output until the next `groupEnd` will be foldable in this group
+ *
+ * @param name The name of the output group
+ */
+function startGroup(name) {
+    issue('group', name);
+}
+/**
+ * End an output group.
+ */
+function endGroup() {
+    issue('endgroup');
 }
 
 var re = {exports: {}};
@@ -32989,6 +33038,190 @@ async function resolveLatestVersion(compatRange, token) {
   return filterCompatibleRelease(releases, compatRange);
 }
 
+/**
+ * Reads all validation-related inputs from the GitHub Actions environment.
+ * @returns {object} Plain object with camelCase input keys
+ */
+function readInputs() {
+  return {
+    schemaPattern: getInput('schema-pattern'),
+    schemaFile: getInput('schema-file'),
+    previousSchemas: getInput('previous-schemas'),
+    baseRef: getInput('base-ref'),
+    format: getInput('format'),
+    compatibility: getInput('compatibility'),
+    logLevel: getInput('log-level'),
+    outputFormat: getInput('output-format'),
+  };
+}
+
+/**
+ * Determines which validation mode to use based on the provided inputs.
+ * @param {object} inputs - Object with schemaPattern, schemaFile, previousSchemas, baseRef
+ * @returns {'glob'|'explicit'|'git-compare'} The detected mode
+ * @throws {Error} If inputs are invalid or conflicting
+ */
+function detectMode(inputs) {
+  const { schemaPattern, schemaFile, previousSchemas, baseRef } = inputs;
+
+  const hasPattern = !!(schemaPattern && schemaPattern.trim());
+  const hasFile = !!(schemaFile && schemaFile.trim());
+  const hasPrevious = !!(previousSchemas && previousSchemas.trim());
+  const hasBaseRef = !!(baseRef && baseRef.trim());
+
+  // Glob mode: schema-pattern only, no conflicting inputs
+  if (hasPattern && !hasFile && !hasPrevious && !hasBaseRef) {
+    return 'glob';
+  }
+
+  // Explicit mode: schema-file + previous-schemas, no conflicting inputs
+  if (hasFile && hasPrevious && !hasPattern && !hasBaseRef) {
+    return 'explicit';
+  }
+
+  // Git-compare mode: schema-file + base-ref, no conflicting inputs
+  if (hasFile && hasBaseRef && !hasPattern && !hasPrevious) {
+    return 'git-compare';
+  }
+
+  // Everything else is invalid
+  throw new Error(
+    'Invalid input combination. Use one of: ' +
+    '(1) schema-pattern for glob mode, ' +
+    '(2) schema-file + previous-schemas for explicit mode, ' +
+    '(3) schema-file + base-ref for git-compare mode.'
+  );
+}
+
+/**
+ * Builds the CLI argument array for chuckd.
+ * @param {'glob'|'explicit'|'git-compare'} mode - The validation mode
+ * @param {object} inputs - Object with format, compatibility, logLevel, outputFormat, schemaPattern, schemaFile, previousSchemas
+ * @returns {string[]} Array of CLI arguments
+ */
+function buildArgs(mode, inputs) {
+  const { format, compatibility, logLevel, outputFormat, schemaPattern, schemaFile, previousSchemas } = inputs;
+  const args = [];
+
+  if (format) {
+    args.push('--format', format);
+  }
+  if (compatibility) {
+    args.push('--compatibility', compatibility);
+  }
+  if (logLevel) {
+    args.push('--log-level', logLevel);
+  }
+  if (outputFormat) {
+    args.push('--output', outputFormat);
+  }
+
+  if (mode === 'glob') {
+    args.push(schemaPattern);
+  } else if (mode === 'explicit') {
+    const prevFiles = previousSchemas.split(/\s+/).filter(Boolean);
+    args.push(...prevFiles);
+    args.push(schemaFile);
+  }
+
+  return args;
+}
+
+/**
+ * Spawns the chuckd binary with the given arguments.
+ * Always resolves — never rejects. Exit code -1 on spawn error.
+ * @param {string[]} args - CLI arguments to pass to chuckd
+ * @returns {Promise<{exitCode: number, stdout: string, stderr: string}>}
+ */
+function runChuckd(args) {
+  return new Promise((resolve) => {
+    const proc = spawn('chuckd', args);
+    let stdout = '';
+    let stderr = '';
+
+    proc.stdout.on('data', (data) => {
+      stdout += data.toString();
+    });
+
+    proc.stderr.on('data', (data) => {
+      stderr += data.toString();
+    });
+
+    proc.on('close', (code) => {
+      resolve({ exitCode: code, stdout, stderr });
+    });
+
+    proc.on('error', (err) => {
+      resolve({ exitCode: -1, stdout: '', stderr: err.message });
+    });
+  });
+}
+
+/**
+ * Main validation function. Reads inputs, detects mode, spawns chuckd,
+ * logs output inside a collapsible group, sets exit-code output, and
+ * annotates the GHA log with the appropriate message.
+ */
+async function runValidation() {
+  const inputs = readInputs();
+
+  // Detect mode — bail out on invalid input combinations
+  let mode;
+  try {
+    mode = detectMode(inputs);
+  } catch (err) {
+    setFailed(err.message);
+    return;
+  }
+
+  // git-compare mode is not yet implemented
+  if (mode === 'git-compare') {
+    setFailed('git-compare mode (base-ref) is not yet implemented');
+    return;
+  }
+
+  const args = buildArgs(mode, inputs);
+
+  startGroup('chuckd schema validation');
+  let result;
+  try {
+    result = await runChuckd(args);
+    if (result.stderr) {
+      info(result.stderr);
+    }
+    if (result.stdout) {
+      info(result.stdout);
+    }
+  } finally {
+    endGroup();
+  }
+
+  // Set the exit-code output for downstream steps
+  setOutput('exit-code', String(result.exitCode));
+
+  // Handle exit codes
+  if (result.exitCode === 0) ; else if (result.exitCode === 1) {
+    const schemaName = inputs.schemaFile || inputs.schemaPattern;
+    error(`Schema incompatibility detected: ${schemaName} is not ${inputs.compatibility} compatible`);
+    setFailed('Schema incompatibility detected');
+  } else if (result.exitCode === 2) {
+    error('Invalid arguments -- check action inputs');
+    if (result.stderr) {
+      error(result.stderr);
+    }
+    setFailed('Invalid arguments -- check action inputs');
+  } else if (result.exitCode === 3) {
+    error('Runtime error -- file not found or schema parse failure');
+    if (result.stderr) {
+      error(result.stderr);
+    }
+    setFailed('Runtime error -- file not found or schema parse failure');
+  } else {
+    error(`Unexpected exit code ${result.exitCode}`);
+    setFailed(`Unexpected exit code ${result.exitCode}`);
+  }
+}
+
 const CHUCKD_COMPAT = '1.0';
 
 async function run() {
@@ -33035,6 +33268,9 @@ async function run() {
     // 5. Add to PATH
     addPath(cachedPath);
     info(`chuckd ${version} available on PATH`);
+
+    // 6. Run validation
+    await runValidation();
 
   } catch (error) {
     setFailed(error.message);
