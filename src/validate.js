@@ -182,9 +182,35 @@ export async function runValidation() {
     return;
   }
 
-  // git-compare mode is not yet implemented
+  // For git-compare mode, extract previous schema from base ref
+  // then treat as explicit mode with the temp file path
   if (mode === 'git-compare') {
-    core.setFailed('git-compare mode (base-ref) is not yet implemented');
+    let tmpPath;
+    try {
+      tmpPath = await extractBaseRefSchema(inputs.baseRef, inputs.schemaFile);
+    } catch (err) {
+      core.setFailed(err.message);
+      return;
+    }
+    // Reuse explicit mode args with the extracted temp file as previous schema
+    const gitCompareInputs = { ...inputs, previousSchemas: tmpPath };
+    const args = buildArgs('explicit', gitCompareInputs);
+
+    core.startGroup('chuckd schema validation');
+    let result;
+    try {
+      result = await runChuckd(args);
+      if (result.stderr) {
+        core.info(result.stderr);
+      }
+      if (result.stdout) {
+        core.info(result.stdout);
+      }
+    } finally {
+      core.endGroup();
+    }
+
+    handleExitCode(result, inputs);
     return;
   }
 
@@ -204,10 +230,18 @@ export async function runValidation() {
     core.endGroup();
   }
 
+  handleExitCode(result, inputs);
+}
+
+/**
+ * Handles chuckd exit codes, setting output and annotating the GHA log.
+ * @param {{exitCode: number, stdout: string, stderr: string}} result
+ * @param {object} inputs - Validated inputs (for schemaFile/schemaPattern/compatibility)
+ */
+function handleExitCode(result, inputs) {
   // Set the exit-code output for downstream steps
   core.setOutput('exit-code', String(result.exitCode));
 
-  // Handle exit codes
   if (result.exitCode === 0) {
     // Success — no action needed
   } else if (result.exitCode === 1) {

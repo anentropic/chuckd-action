@@ -21,7 +21,11 @@ import * as child from 'child_process';
 import { setTimeout as setTimeout$1 } from 'timers';
 import * as stream from 'stream';
 import https$1 from 'node:https';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { writeFile as writeFile$1 } from 'node:fs/promises';
+import path$1 from 'node:path';
+import os$1 from 'node:os';
 
 // We use any as a valid input type
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -33038,6 +33042,8 @@ async function resolveLatestVersion(compatRange, token) {
   return filterCompatibleRelease(releases, compatRange);
 }
 
+const execFileAsync = promisify(execFile);
+
 /**
  * Reads all validation-related inputs from the GitHub Actions environment.
  * @returns {object} Plain object with camelCase input keys
@@ -33158,6 +33164,45 @@ function runChuckd(args) {
 }
 
 /**
+ * Extracts the previous schema version from a base git ref using git show.
+ * Detects shallow clones and fails with helpful advice.
+ * Writes the file content to a temp file and returns the path.
+ * @param {string} baseRef - The base git ref (e.g. 'main', 'origin/main')
+ * @param {string} schemaFile - Relative path to the schema file in the repo
+ * @returns {Promise<string>} Path to the written temp file
+ */
+async function extractBaseRefSchema(baseRef, schemaFile) {
+  // Step 1: Detect shallow clone
+  const { stdout: shallowOut } = await execFileAsync('git', ['rev-parse', '--is-shallow-repository']);
+  if (shallowOut.trim() === 'true') {
+    throw new Error(
+      'Shallow clone detected. Set fetch-depth: 0 in your actions/checkout step:\n' +
+      '  - uses: actions/checkout@v4\n' +
+      '    with:\n' +
+      '      fetch-depth: 0'
+    );
+  }
+
+  // Step 2: Extract file content from base ref
+  const gitRef = `${baseRef}:${schemaFile}`;
+  let fileContent;
+  try {
+    const result = await execFileAsync('git', ['show', gitRef]);
+    fileContent = result.stdout;
+  } catch (err) {
+    throw new Error(`Failed to read ${schemaFile} from ref '${baseRef}': ${err.stderr || err.message}`);
+  }
+
+  // Step 3: Write to temp file
+  const tmpDir = process.env.RUNNER_TEMP || os$1.tmpdir();
+  const ext = path$1.extname(schemaFile);
+  const basename = path$1.basename(schemaFile, ext);
+  const tmpPath = path$1.join(tmpDir, `chuckd-base-${basename}-${Date.now()}${ext}`);
+  await writeFile$1(tmpPath, fileContent);
+  return tmpPath;
+}
+
+/**
  * Main validation function. Reads inputs, detects mode, spawns chuckd,
  * logs output inside a collapsible group, sets exit-code output, and
  * annotates the GHA log with the appropriate message.
@@ -33174,9 +33219,35 @@ async function runValidation() {
     return;
   }
 
-  // git-compare mode is not yet implemented
+  // For git-compare mode, extract previous schema from base ref
+  // then treat as explicit mode with the temp file path
   if (mode === 'git-compare') {
-    setFailed('git-compare mode (base-ref) is not yet implemented');
+    let tmpPath;
+    try {
+      tmpPath = await extractBaseRefSchema(inputs.baseRef, inputs.schemaFile);
+    } catch (err) {
+      setFailed(err.message);
+      return;
+    }
+    // Reuse explicit mode args with the extracted temp file as previous schema
+    const gitCompareInputs = { ...inputs, previousSchemas: tmpPath };
+    const args = buildArgs('explicit', gitCompareInputs);
+
+    startGroup('chuckd schema validation');
+    let result;
+    try {
+      result = await runChuckd(args);
+      if (result.stderr) {
+        info(result.stderr);
+      }
+      if (result.stdout) {
+        info(result.stdout);
+      }
+    } finally {
+      endGroup();
+    }
+
+    handleExitCode(result, inputs);
     return;
   }
 
@@ -33196,10 +33267,18 @@ async function runValidation() {
     endGroup();
   }
 
+  handleExitCode(result, inputs);
+}
+
+/**
+ * Handles chuckd exit codes, setting output and annotating the GHA log.
+ * @param {{exitCode: number, stdout: string, stderr: string}} result
+ * @param {object} inputs - Validated inputs (for schemaFile/schemaPattern/compatibility)
+ */
+function handleExitCode(result, inputs) {
   // Set the exit-code output for downstream steps
   setOutput('exit-code', String(result.exitCode));
 
-  // Handle exit codes
   if (result.exitCode === 0) ; else if (result.exitCode === 1) {
     const schemaName = inputs.schemaFile || inputs.schemaPattern;
     error(`Schema incompatibility detected: ${schemaName} is not ${inputs.compatibility} compatible`);

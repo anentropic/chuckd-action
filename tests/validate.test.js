@@ -358,15 +358,13 @@ describe('runValidation', () => {
     expect(mockCore.setOutput).toHaveBeenCalledWith('exit-code', '0');
   });
 
-  test('git-compare mode -> not yet implemented', async () => {
+  test('git-compare mode shallow clone -> setFailed, no spawn (existing tests)', async () => {
     setupInputs({ 'schema-file': 'v2.json', 'base-ref': 'main' });
-    // No spawn needed — should return before spawning
+    // Simulate shallow clone so extractBaseRefSchema throws early
+    mockExecFileRV.mockResolvedValueOnce({ stdout: 'true\n', stderr: '' });
     await runValidation();
     expect(mockCore.setFailed).toHaveBeenCalledWith(
-      expect.stringContaining('git-compare mode')
-    );
-    expect(mockCore.setFailed).toHaveBeenCalledWith(
-      expect.stringContaining('not yet implemented')
+      expect.stringContaining('Shallow clone detected')
     );
     expect(mockSpawn).not.toHaveBeenCalled();
   });
@@ -399,5 +397,77 @@ describe('runValidation', () => {
     await runValidation();
     expect(mockCore.info).toHaveBeenCalledWith(expect.stringContaining('Checking schema...'));
     expect(mockCore.info).toHaveBeenCalledWith(expect.stringContaining('Schema is compatible'));
+  });
+
+  describe('git-compare mode', () => {
+    function setupGitCompareExecFile(shallowOut = 'false\n', gitShowContent = '{"type":"object"}') {
+      mockExecFileRV
+        .mockResolvedValueOnce({ stdout: shallowOut, stderr: '' })
+        .mockResolvedValueOnce({ stdout: gitShowContent, stderr: '' });
+    }
+
+    test('git-compare mode exit 0 -> no setFailed, setOutput called with 0', async () => {
+      setupInputs({ 'schema-file': 'schemas/person.json', 'base-ref': 'main' });
+      setupGitCompareExecFile();
+      process.env.RUNNER_TEMP = '/tmp/runner';
+      createMockProcess(0);
+      await runValidation();
+      expect(mockCore.setFailed).not.toHaveBeenCalled();
+      expect(mockCore.setOutput).toHaveBeenCalledWith('exit-code', '0');
+    });
+
+    test('git-compare mode exit 1 -> setFailed with Schema incompatibility detected', async () => {
+      setupInputs({ 'schema-file': 'schemas/person.json', 'base-ref': 'main', 'compatibility': 'BACKWARD' });
+      setupGitCompareExecFile();
+      process.env.RUNNER_TEMP = '/tmp/runner';
+      createMockProcess(1);
+      await runValidation();
+      expect(mockCore.setFailed).toHaveBeenCalledWith(expect.stringContaining('Schema incompatibility detected'));
+    });
+
+    test('git-compare mode shallow clone -> setFailed with shallow message, mockSpawn not called', async () => {
+      setupInputs({ 'schema-file': 'schemas/person.json', 'base-ref': 'main' });
+      mockExecFileRV.mockResolvedValueOnce({ stdout: 'true\n', stderr: '' });
+      await runValidation();
+      expect(mockCore.setFailed).toHaveBeenCalledWith(expect.stringContaining('Shallow clone detected'));
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
+    test('git-compare mode git show failure -> setFailed with Failed to read, mockSpawn not called', async () => {
+      setupInputs({ 'schema-file': 'schemas/person.json', 'base-ref': 'main' });
+      mockExecFileRV
+        .mockResolvedValueOnce({ stdout: 'false\n', stderr: '' })
+        .mockRejectedValueOnce({ stderr: 'fatal: path not in ref', message: 'Command failed' });
+      await runValidation();
+      expect(mockCore.setFailed).toHaveBeenCalledWith(expect.stringContaining('Failed to read'));
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
+    test('git-compare mode passes correct args: temp path as previous, schema-file as new', async () => {
+      setupInputs({
+        'schema-file': 'schemas/person.json',
+        'base-ref': 'main',
+        'compatibility': 'BACKWARD',
+        'format': 'JSONSCHEMA',
+      });
+      setupGitCompareExecFile();
+      process.env.RUNNER_TEMP = '/tmp/runner';
+      createMockProcess(0);
+      await runValidation();
+      expect(mockSpawn).toHaveBeenCalledWith(
+        'chuckd',
+        expect.arrayContaining([
+          '--format', 'JSONSCHEMA',
+          '--compatibility', 'BACKWARD',
+          'schemas/person.json',
+        ])
+      );
+      // The temp file (previous schema) must appear in args before schema-file
+      const spawnArgs = mockSpawn.mock.calls[0][1];
+      const schemaFileIdx = spawnArgs.indexOf('schemas/person.json');
+      const tmpFileIdx = spawnArgs.findIndex((a) => a.includes('chuckd-base-'));
+      expect(tmpFileIdx).toBeGreaterThanOrEqual(0);
+      expect(tmpFileIdx).toBeLessThan(schemaFileIdx);
+    });
   });
 });
