@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { EventEmitter } from 'node:events';
 import { detectMode, buildArgs } from '../src/validate.js';
+import os from 'node:os';
 
 describe('detectMode', () => {
   const base = { schemaPattern: '', schemaFile: '', previousSchemas: '', baseRef: '' };
@@ -98,8 +99,139 @@ describe('buildArgs', () => {
   });
 });
 
+describe('extractBaseRefSchema', () => {
+  let mockExecFile, mockWriteFile, extractBaseRefSchema;
+
+  beforeEach(async () => {
+    jest.resetModules();
+
+    mockExecFile = jest.fn();
+    mockWriteFile = jest.fn().mockResolvedValue(undefined);
+
+    jest.unstable_mockModule('node:child_process', () => ({
+      spawn: jest.fn(),
+      execFile: mockExecFile,
+    }));
+    // promisify(execFile) -> returns mockExecFile directly (it already returns Promises)
+    jest.unstable_mockModule('node:util', () => ({
+      promisify: (fn) => fn,
+    }));
+    jest.unstable_mockModule('node:fs/promises', () => ({
+      writeFile: mockWriteFile,
+    }));
+    jest.unstable_mockModule('node:os', () => ({
+      default: { tmpdir: () => '/tmp/test' },
+      tmpdir: () => '/tmp/test',
+    }));
+    jest.unstable_mockModule('@actions/core', () => ({
+      getInput: jest.fn(() => ''),
+      setOutput: jest.fn(),
+      setFailed: jest.fn(),
+      startGroup: jest.fn(),
+      endGroup: jest.fn(),
+      error: jest.fn(),
+      info: jest.fn(),
+    }));
+
+    const mod = await import('../src/validate.js');
+    extractBaseRefSchema = mod.extractBaseRefSchema;
+
+    // Set RUNNER_TEMP for most tests
+    process.env.RUNNER_TEMP = '/tmp/runner';
+  });
+
+  afterEach(() => {
+    delete process.env.RUNNER_TEMP;
+  });
+
+  test('happy path: calls rev-parse, git show, writes temp file, returns path', async () => {
+    mockExecFile
+      .mockResolvedValueOnce({ stdout: 'false\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '{"type":"object"}', stderr: '' });
+
+    const result = await extractBaseRefSchema('main', 'schemas/person.json');
+
+    expect(mockExecFile).toHaveBeenCalledWith('git', ['rev-parse', '--is-shallow-repository']);
+    expect(mockExecFile).toHaveBeenCalledWith('git', ['show', 'main:schemas/person.json']);
+    expect(mockWriteFile).toHaveBeenCalledWith(
+      expect.stringMatching(/chuckd-base-person-\d+\.json$/),
+      '{"type":"object"}'
+    );
+    expect(result).toMatch(/chuckd-base-person-\d+\.json$/);
+  });
+
+  test('shallow clone detected: throws Error with Shallow clone detected and fetch-depth: 0', async () => {
+    mockExecFile.mockResolvedValueOnce({ stdout: 'true\n', stderr: '' });
+
+    let thrown;
+    try {
+      await extractBaseRefSchema('main', 'schemas/person.json');
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeDefined();
+    expect(thrown.message).toMatch(/Shallow clone detected/);
+    expect(thrown.message).toMatch(/fetch-depth: 0/);
+  });
+
+  test('git show failure: throws Error containing ref, path, and Failed to read', async () => {
+    mockExecFile
+      .mockResolvedValueOnce({ stdout: 'false\n', stderr: '' })
+      .mockRejectedValueOnce({ stderr: 'fatal: no such path', message: 'Command failed' });
+
+    let thrown;
+    try {
+      await extractBaseRefSchema('main', 'schemas/person.json');
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeDefined();
+    expect(thrown.message).toMatch(/Failed to read/);
+    expect(thrown.message).toMatch(/main/);
+    expect(thrown.message).toMatch(/schemas\/person\.json/);
+  });
+
+  test('RUNNER_TEMP fallback: uses os.tmpdir() when RUNNER_TEMP not set', async () => {
+    delete process.env.RUNNER_TEMP;
+    mockExecFile
+      .mockResolvedValueOnce({ stdout: 'false\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '{"type":"string"}', stderr: '' });
+
+    const result = await extractBaseRefSchema('origin/main', 'schemas/user.json');
+
+    expect(result).toMatch(/^\/tmp\/test\//);
+    expect(mockWriteFile).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/tmp\/test\//),
+      '{"type":"string"}'
+    );
+  });
+
+  test('temp file name contains schema basename and timestamp suffix', async () => {
+    mockExecFile
+      .mockResolvedValueOnce({ stdout: 'false\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '{}', stderr: '' });
+
+    const before = Date.now();
+    const result = await extractBaseRefSchema('main', 'path/to/my-schema.json');
+    const after = Date.now();
+
+    // Path should be in RUNNER_TEMP
+    expect(result).toMatch(/^\/tmp\/runner\//);
+    // Basename should appear in file name
+    expect(result).toMatch(/chuckd-base-my-schema-/);
+    // Should end with .json
+    expect(result).toMatch(/\.json$/);
+    // Timestamp should be a number between before and after
+    const tsMatch = result.match(/chuckd-base-my-schema-(\d+)\.json$/);
+    expect(tsMatch).not.toBeNull();
+    const ts = parseInt(tsMatch[1], 10);
+    expect(ts).toBeGreaterThanOrEqual(before);
+    expect(ts).toBeLessThanOrEqual(after);
+  });
+});
+
 describe('runValidation', () => {
-  let mockCore, mockSpawn, runValidation;
+  let mockCore, mockSpawn, mockExecFileRV, runValidation;
 
   beforeEach(async () => {
     jest.resetModules();
@@ -116,7 +248,22 @@ describe('runValidation', () => {
     jest.unstable_mockModule('@actions/core', () => mockCore);
 
     mockSpawn = jest.fn();
-    jest.unstable_mockModule('node:child_process', () => ({ spawn: mockSpawn }));
+    // execFile is only used in git-compare mode; default mock for non-git-compare tests
+    mockExecFileRV = jest.fn();
+    jest.unstable_mockModule('node:child_process', () => ({
+      spawn: mockSpawn,
+      execFile: mockExecFileRV,
+    }));
+    jest.unstable_mockModule('node:util', () => ({
+      promisify: (fn) => fn,
+    }));
+    jest.unstable_mockModule('node:fs/promises', () => ({
+      writeFile: jest.fn().mockResolvedValue(undefined),
+    }));
+    jest.unstable_mockModule('node:os', () => ({
+      default: { tmpdir: () => '/tmp/test' },
+      tmpdir: () => '/tmp/test',
+    }));
 
     const mod = await import('../src/validate.js');
     runValidation = mod.runValidation;

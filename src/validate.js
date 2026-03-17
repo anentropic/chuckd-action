@@ -1,5 +1,11 @@
 import * as core from '@actions/core';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Reads all validation-related inputs from the GitHub Actions environment.
@@ -118,6 +124,45 @@ function runChuckd(args) {
       resolve({ exitCode: -1, stdout: '', stderr: err.message });
     });
   });
+}
+
+/**
+ * Extracts the previous schema version from a base git ref using git show.
+ * Detects shallow clones and fails with helpful advice.
+ * Writes the file content to a temp file and returns the path.
+ * @param {string} baseRef - The base git ref (e.g. 'main', 'origin/main')
+ * @param {string} schemaFile - Relative path to the schema file in the repo
+ * @returns {Promise<string>} Path to the written temp file
+ */
+export async function extractBaseRefSchema(baseRef, schemaFile) {
+  // Step 1: Detect shallow clone
+  const { stdout: shallowOut } = await execFileAsync('git', ['rev-parse', '--is-shallow-repository']);
+  if (shallowOut.trim() === 'true') {
+    throw new Error(
+      'Shallow clone detected. Set fetch-depth: 0 in your actions/checkout step:\n' +
+      '  - uses: actions/checkout@v4\n' +
+      '    with:\n' +
+      '      fetch-depth: 0'
+    );
+  }
+
+  // Step 2: Extract file content from base ref
+  const gitRef = `${baseRef}:${schemaFile}`;
+  let fileContent;
+  try {
+    const result = await execFileAsync('git', ['show', gitRef]);
+    fileContent = result.stdout;
+  } catch (err) {
+    throw new Error(`Failed to read ${schemaFile} from ref '${baseRef}': ${err.stderr || err.message}`);
+  }
+
+  // Step 3: Write to temp file
+  const tmpDir = process.env.RUNNER_TEMP || os.tmpdir();
+  const ext = path.extname(schemaFile);
+  const basename = path.basename(schemaFile, ext);
+  const tmpPath = path.join(tmpDir, `chuckd-base-${basename}-${Date.now()}${ext}`);
+  await writeFile(tmpPath, fileContent);
+  return tmpPath;
 }
 
 /**
