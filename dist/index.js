@@ -33302,7 +33302,7 @@ function handleExitCode(result, inputs) {
   }
 }
 
-const CHUCKD_COMPAT = '0.6';
+const CHUCKD_COMPAT = '1.0';
 
 async function run() {
   try {
