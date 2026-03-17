@@ -32920,6 +32920,7 @@ function _getGlobal(key, defaultValue) {
 const PLATFORM_MAP = {
   'Linux/X64':   'Linux-x86_64',
   'Linux/ARM64': 'Linux-aarch64',
+  'macOS/ARM64': 'macOS-aarch64',
 };
 
 /**
@@ -33301,7 +33302,7 @@ function handleExitCode(result, inputs) {
   }
 }
 
-const CHUCKD_COMPAT = '1.0';
+const CHUCKD_COMPAT = '0.6';
 
 async function run() {
   try {
